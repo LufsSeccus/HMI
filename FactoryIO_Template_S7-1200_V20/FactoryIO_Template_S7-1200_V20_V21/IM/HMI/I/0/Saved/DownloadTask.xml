@@ -8,6 +8,8 @@
   <FullDownload>config\config.level</FullDownload>
   <FullDownload>device\devicesettings.pbb</FullDownload>
   <FullDownload>device\networkshare.pbb</FullDownload>
+  <FullDownload>fonts\arial.ttf</FullDownload>
+  <FullDownload>fonts\arial.woff2</FullDownload>
   <FullDownload>fonts\SISAN03.ttf</FullDownload>
   <FullDownload>fonts\SISAN03.woff2</FullDownload>
   <FullDownload>general\cds.rdf</FullDownload>
@@ -33,11 +35,10 @@
   <FullDownload>general\textLibrary_2_1031.rdf</FullDownload>
   <FullDownload>general\textListLibrary.rdf</FullDownload>
   <FullDownload>screens\screen_278.rdf</FullDownload>
-  <FullDownload>screens\screen_301.rdf</FullDownload>
-  <FullDownload>screens\screen_303.rdf</FullDownload>
-  <FullDownload>screens\screen_305.rdf</FullDownload>
-  <FullDownload>screens\screen_306.rdf</FullDownload>
-  <FullDownload>screens\screen_308.rdf</FullDownload>
+  <FullDownload>screens\screen_377.rdf</FullDownload>
+  <FullDownload>screens\screen_382.rdf</FullDownload>
+  <FullDownload>screens\screen_385.rdf</FullDownload>
+  <FullDownload>screens\screen_388.rdf</FullDownload>
   <FullDownload>system\ES2RTID.rdf</FullDownload>
   <FullDownload>system\ProjectCharacteristics.rdf</FullDownload>
 </DownloadTask>
