@@ -1,0 +1,12 @@
+# TIA Portal automatic backups and regenerated data
+*.backup/
+**/IM/SearchIndex/
+**/Logs/*.xml
+
+# OS / editor noise
+Thumbs.db
+Desktop.ini
+.vs/
+
+# TIA temporary files while the project is open
+**/System/~PEData.*

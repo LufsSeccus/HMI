@@ -1,0 +1,392 @@
+// =====================================================================================
+// HMI_Interface.scl - Phase 2: PLC <-> HMI interface for the Nhom10 sorting station
+// =====================================================================================
+// Contents (generated in this order):
+//   DATA_BLOCK  "DB_HMI_IF"      global interface DB, the ONLY place the HMI writes to
+//   FUNCTION_BLOCK "FB_Supervisor" machine state, command handshake, counters, faults
+//   DATA_BLOCK  "Supervisor_DB"  instance DB of FB_Supervisor
+//   FUNCTION    "Sorting_Main"   calls FB_Supervisor and Block_1 (call it from OB1)
+//
+// Interface rules (PLC/HMI convention used here)
+//   * Direction is part of the name:  HmiToPlc.*  written ONLY by the HMI,
+//                                     PlcToHmi.*  written ONLY by the PLC.
+//   * Prefixes:  Hb_   heartbeat          Cmd_  command request
+//                Par_  parameter request  Ack_  command acknowledgement
+//                Act_  value in use (echo of an applied Par_)
+//                Sts_  status             Cnt_  counter            Alm_  alarm bit
+//   * Every HMI transmission has a PLC reception/answer:
+//       HmiToPlc.Hb_Hmi            -> PlcToHmi.Sts_HmiLinkOk   (watchdog 5 s)
+//       HmiToPlc.Cmd_ReqId/Code    -> PlcToHmi.Ack_ReqId/Ack_Code/Ack_Result
+//       HmiToPlc.Par_Mode          -> PlcToHmi.Sts_Mode        (with Cmd SET_MODE)
+//       HmiToPlc.Par_Target*       -> PlcToHmi.Act_Target*     (with Cmd APPLY_TARGETS)
+//       HmiToPlc.Par_PalletHeight.. -> PlcToHmi.Act_*          (with Cmd APPLY_PARAMS)
+//     and the PLC sends its own heartbeat PlcToHmi.Hb_Plc for the HMI watchdog.
+//
+// Command handshake (sequence-number method)
+//   HMI: 1. check Ack_ReqId = Cmd_ReqId (no command pending)
+//        2. write Par_* (if the command needs them) and Cmd_Code
+//        3. write Cmd_ReqId := Cmd_ReqId + 1   (LAST - this is the trigger)
+//        4. wait until Ack_ReqId = new Cmd_ReqId, then read Ack_Result
+//   PLC: when Cmd_ReqId <> Ack_ReqId: execute Cmd_Code once, then write
+//        Ack_Code, Ack_Result and finally Ack_ReqId := Cmd_ReqId.
+//   A command is executed exactly once, a lost/late write is never replayed, and a
+//   restarted HMI just reads the current ReqId from the PLC.
+//
+//   Cmd_Code      1 START          STOPPED -> RUNNING
+//                 2 STOP_CYCLE     RUNNING -> STOPPING (finish current item) -> STOPPED
+//                 3 RESET          FAULT / COMPLETE -> STOPPED (never restarts by itself)
+//                 4 SET_MODE       Par_Mode 0 = AUTO (continuous), 1 = MANUAL (one item per START)
+//                 5 APPLY_TARGETS  Par_TargetTall / Par_TargetShort (0 = no limit)
+//                 6 RESET_COUNTERS
+//                 7 APPLY_PARAMS   Par_PalletHeight / Par_ShortMax / Par_TallMax
+//   Ack_Result    1 ACCEPTED  2 REJECTED_STATE  3 REJECTED_VALUE  4 UNKNOWN_COMMAND
+//   Sts_MachineState  0 STOPPED  1 RUNNING  2 STOPPING  3 COMPLETE  4 FAULT
+//   Sts_FaultCode 101 Back Limit timeout   102 Limit 90 timeout   103 Limit 0 timeout
+//                 104 item stuck in the light array (height measurement)
+//
+// Import: PLC_1 > External source files > Add new external file > this file >
+//         Generate blocks from source (import Block_1.scl first).
+//         In OB1, DELETE the old network that calls Block_1 and call "Sorting_Main" instead.
+// =====================================================================================
+
+DATA_BLOCK "DB_HMI_IF"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+   VAR
+      HmiToPlc : Struct                    // written ONLY by the HMI
+         Hb_Hmi : Int;                     // HMI heartbeat, +1 every second
+         Cmd_ReqId : DInt;                 // request number, written LAST by the HMI
+         Cmd_Code : Int;                   // command code (see header)
+         Par_Mode : Int;                   // 0 AUTO, 1 MANUAL (used by SET_MODE)
+         Par_TargetTall : DInt;            // batch target tall boxes, 0 = no limit
+         Par_TargetShort : DInt;           // batch target short boxes, 0 = no limit
+         Par_PalletHeight : DInt := 128;   // requested PALLET_HEIGHT
+         Par_ShortMax : DInt := 101;       // requested SHORT_MAX
+         Par_TallMax : DInt := 100000;     // requested TALL_MAX
+      END_STRUCT;
+      PlcToHmi : Struct                    // written ONLY by the PLC
+         Hb_Plc : Int;                     // PLC heartbeat, +1 every second
+         Sts_HmiLinkOk : Bool;             // HMI heartbeat seen within 5 s
+         Ack_ReqId : DInt;                 // = Cmd_ReqId of the last executed command
+         Ack_Code : Int;                   // code of the last executed command
+         Ack_Result : Int;                 // 1 accepted, 2 state, 3 value, 4 unknown
+         Sts_MachineState : Int;           // 0 STOPPED 1 RUNNING 2 STOPPING 3 COMPLETE 4 FAULT
+         Sts_Mode : Int;                   // 0 AUTO, 1 MANUAL
+         Sts_Step : Int;                   // Block_1 state (0..7, 99)
+         Sts_FaultActive : Bool;
+         Sts_FaultCode : Int;              // 0 or 101..104
+         Sts_BatchDone : Bool;             // targets reached
+         Sts_HeightRaw : DInt;             // live light array value
+         Sts_HeightPeak : DInt;            // peak value of the last item
+         Sts_BoxHeight : DInt;             // peak - pallet height
+         Sts_BoxClass : Int;               // 0 reject, 1 short, 2 tall
+         Act_TargetTall : DInt;
+         Act_TargetShort : DInt;
+         Act_PalletHeight : DInt := 128;
+         Act_ShortMax : DInt := 101;
+         Act_TallMax : DInt := 100000;
+         Cnt_Tall : DInt;
+         Cnt_Short : DInt;
+         Cnt_Reject : DInt;
+         Cnt_Total : DInt;
+         Alm_101_BackLimit : Bool;         // discrete alarm bits for the HMI
+         Alm_102_Limit90 : Bool;
+         Alm_103_Limit0 : Bool;
+         Alm_104_Measure : Bool;
+         Alm_107_HmiLink : Bool;
+         Alm_BatchDone : Bool;
+      END_STRUCT;
+   END_VAR
+
+BEGIN
+END_DATA_BLOCK
+
+FUNCTION_BLOCK "FB_Supervisor"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR_INPUT
+      blk_state : Int;          // "Block_1_DB".state
+      blk_fault : Bool;         // "Block_1_DB".fault
+      blk_fault_state : Int;    // "Block_1_DB".fault_state
+      item_done : Bool;         // "Block_1_DB".item_done (one scan)
+      done_class : Int;         // "Block_1_DB".done_class
+   END_VAR
+
+   VAR_OUTPUT
+      run_enable : Bool;        // -> Block_1.enable
+      blk_reset : Bool;         // -> Block_1.reset (one scan)
+   END_VAR
+
+   VAR
+      machine_state : Int;      // see ST_* constants
+      mode : Int;               // 0 AUTO, 1 MANUAL
+      stop_req : Bool;          // finish the current item, then stop
+      hb_hmi_last : Int;
+      t_hb {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+      t_link {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+   END_VAR
+
+   VAR_TEMP
+      result : Int;
+      code : Int;
+      hb_changed : Bool;
+      batch_reached : Bool;
+      has_target : Bool;
+   END_VAR
+
+   VAR CONSTANT
+      ST_STOPPED : Int := 0;
+      ST_RUNNING : Int := 1;
+      ST_STOPPING : Int := 2;
+      ST_COMPLETE : Int := 3;
+      ST_FAULT : Int := 4;
+      CMD_START : Int := 1;
+      CMD_STOP_CYCLE : Int := 2;
+      CMD_RESET : Int := 3;
+      CMD_SET_MODE : Int := 4;
+      CMD_APPLY_TARGETS : Int := 5;
+      CMD_RESET_COUNTERS : Int := 6;
+      CMD_APPLY_PARAMS : Int := 7;
+      RES_ACCEPTED : Int := 1;
+      RES_REJECTED_STATE : Int := 2;
+      RES_REJECTED_VALUE : Int := 3;
+      RES_UNKNOWN : Int := 4;
+      MAX_TARGET : DInt := 9999;
+      MAX_PARAM : DInt := 1000000;
+      LINK_TIMEOUT : Time := T#5S;
+   END_VAR
+
+
+BEGIN
+	#blk_reset := FALSE;
+
+	// ---------------- Heartbeats ----------------
+	// PLC heartbeat: +1 every second (HMI watches it)
+	#t_hb(IN := NOT #t_hb.Q, PT := T#1S);
+	IF #t_hb.Q THEN
+	    IF "DB_HMI_IF".PlcToHmi.Hb_Plc >= 32000 THEN
+	        "DB_HMI_IF".PlcToHmi.Hb_Plc := 0;
+	    ELSE
+	        "DB_HMI_IF".PlcToHmi.Hb_Plc := "DB_HMI_IF".PlcToHmi.Hb_Plc + 1;
+	    END_IF;
+	END_IF;
+
+	// HMI heartbeat watchdog: link OK while Hb_Hmi keeps changing
+	#hb_changed := "DB_HMI_IF".HmiToPlc.Hb_Hmi <> #hb_hmi_last;
+	#hb_hmi_last := "DB_HMI_IF".HmiToPlc.Hb_Hmi;
+	#t_link(IN := NOT #hb_changed, PT := #LINK_TIMEOUT);
+	"DB_HMI_IF".PlcToHmi.Sts_HmiLinkOk := NOT #t_link.Q;
+	// The HMI is not a safety device: losing it does not stop the machine,
+	// it only raises alarm 107. E-stop and guards must be hard-wired.
+
+	// ---------------- Fault from the sequence ----------------
+	IF #blk_fault AND (#machine_state <> #ST_FAULT) THEN
+	    #machine_state := #ST_FAULT;
+	    #stop_req := FALSE;
+	    CASE #blk_fault_state OF
+	        2: "DB_HMI_IF".PlcToHmi.Sts_FaultCode := 101;   // Back Limit not reached
+	        5: "DB_HMI_IF".PlcToHmi.Sts_FaultCode := 102;   // Limit 90 not reached
+	        7: "DB_HMI_IF".PlcToHmi.Sts_FaultCode := 103;   // Limit 0 not reached
+	        1: "DB_HMI_IF".PlcToHmi.Sts_FaultCode := 104;   // stuck in the light array
+	        ELSE
+	            "DB_HMI_IF".PlcToHmi.Sts_FaultCode := 100 + #blk_fault_state;
+	    END_CASE;
+	END_IF;
+
+	// ---------------- Counters (item has left the turntable) ----------------
+	IF #item_done THEN
+	    CASE #done_class OF
+	        2: "DB_HMI_IF".PlcToHmi.Cnt_Tall := "DB_HMI_IF".PlcToHmi.Cnt_Tall + 1;
+	        1: "DB_HMI_IF".PlcToHmi.Cnt_Short := "DB_HMI_IF".PlcToHmi.Cnt_Short + 1;
+	        ELSE
+	            "DB_HMI_IF".PlcToHmi.Cnt_Reject := "DB_HMI_IF".PlcToHmi.Cnt_Reject + 1;
+	    END_CASE;
+	    "DB_HMI_IF".PlcToHmi.Cnt_Total := "DB_HMI_IF".PlcToHmi.Cnt_Total + 1;
+	END_IF;
+
+	// Batch target reached? (0 = no limit for that class)
+	#has_target := ("DB_HMI_IF".PlcToHmi.Act_TargetTall > 0) OR ("DB_HMI_IF".PlcToHmi.Act_TargetShort > 0);
+	#batch_reached := #has_target
+	    AND (("DB_HMI_IF".PlcToHmi.Act_TargetTall = 0) OR ("DB_HMI_IF".PlcToHmi.Cnt_Tall >= "DB_HMI_IF".PlcToHmi.Act_TargetTall))
+	    AND (("DB_HMI_IF".PlcToHmi.Act_TargetShort = 0) OR ("DB_HMI_IF".PlcToHmi.Cnt_Short >= "DB_HMI_IF".PlcToHmi.Act_TargetShort));
+
+	// ---------------- Command handshake ----------------
+	IF "DB_HMI_IF".HmiToPlc.Cmd_ReqId <> "DB_HMI_IF".PlcToHmi.Ack_ReqId THEN
+	    #code := "DB_HMI_IF".HmiToPlc.Cmd_Code;
+	    #result := #RES_REJECTED_STATE;
+
+	    CASE #code OF
+	        1:  // START
+	            IF (#machine_state = #ST_STOPPED) AND NOT #blk_fault AND NOT #batch_reached THEN
+	                #machine_state := #ST_RUNNING;
+	                #stop_req := FALSE;
+	                #result := #RES_ACCEPTED;
+	            END_IF;
+
+	        2:  // STOP_CYCLE
+	            IF #machine_state = #ST_RUNNING THEN
+	                #stop_req := TRUE;
+	                #result := #RES_ACCEPTED;
+	            END_IF;
+
+	        3:  // RESET
+	            IF #machine_state = #ST_FAULT THEN
+	                #blk_reset := TRUE;                 // Block_1: 99 -> 0
+	                "DB_HMI_IF".PlcToHmi.Sts_FaultCode := 0;
+	                #machine_state := #ST_STOPPED;      // never restarts by itself
+	                #result := #RES_ACCEPTED;
+	            ELSIF #machine_state = #ST_COMPLETE THEN
+	                #machine_state := #ST_STOPPED;
+	                #result := #RES_ACCEPTED;
+	            END_IF;
+
+	        4:  // SET_MODE
+	            IF (#machine_state = #ST_STOPPED) OR (#machine_state = #ST_COMPLETE) THEN
+	                IF ("DB_HMI_IF".HmiToPlc.Par_Mode = 0) OR ("DB_HMI_IF".HmiToPlc.Par_Mode = 1) THEN
+	                    #mode := "DB_HMI_IF".HmiToPlc.Par_Mode;
+	                    #result := #RES_ACCEPTED;
+	                ELSE
+	                    #result := #RES_REJECTED_VALUE;
+	                END_IF;
+	            END_IF;
+
+	        5:  // APPLY_TARGETS
+	            IF (#machine_state = #ST_STOPPED) OR (#machine_state = #ST_COMPLETE) THEN
+	                IF ("DB_HMI_IF".HmiToPlc.Par_TargetTall >= 0) AND ("DB_HMI_IF".HmiToPlc.Par_TargetTall <= #MAX_TARGET)
+	                    AND ("DB_HMI_IF".HmiToPlc.Par_TargetShort >= 0) AND ("DB_HMI_IF".HmiToPlc.Par_TargetShort <= #MAX_TARGET)
+	                THEN
+	                    "DB_HMI_IF".PlcToHmi.Act_TargetTall := "DB_HMI_IF".HmiToPlc.Par_TargetTall;
+	                    "DB_HMI_IF".PlcToHmi.Act_TargetShort := "DB_HMI_IF".HmiToPlc.Par_TargetShort;
+	                    IF #machine_state = #ST_COMPLETE THEN
+	                        #machine_state := #ST_STOPPED;
+	                    END_IF;
+	                    #result := #RES_ACCEPTED;
+	                ELSE
+	                    #result := #RES_REJECTED_VALUE;
+	                END_IF;
+	            END_IF;
+
+	        6:  // RESET_COUNTERS
+	            IF (#machine_state = #ST_STOPPED) OR (#machine_state = #ST_COMPLETE) THEN
+	                "DB_HMI_IF".PlcToHmi.Cnt_Tall := 0;
+	                "DB_HMI_IF".PlcToHmi.Cnt_Short := 0;
+	                "DB_HMI_IF".PlcToHmi.Cnt_Reject := 0;
+	                "DB_HMI_IF".PlcToHmi.Cnt_Total := 0;
+	                #machine_state := #ST_STOPPED;
+	                #result := #RES_ACCEPTED;
+	            END_IF;
+
+	        7:  // APPLY_PARAMS
+	            IF (#machine_state = #ST_STOPPED) OR (#machine_state = #ST_COMPLETE) THEN
+	                IF ("DB_HMI_IF".HmiToPlc.Par_PalletHeight > 0) AND ("DB_HMI_IF".HmiToPlc.Par_PalletHeight <= #MAX_PARAM)
+	                    AND ("DB_HMI_IF".HmiToPlc.Par_ShortMax > 0)
+	                    AND ("DB_HMI_IF".HmiToPlc.Par_TallMax > "DB_HMI_IF".HmiToPlc.Par_ShortMax)
+	                    AND ("DB_HMI_IF".HmiToPlc.Par_TallMax <= #MAX_PARAM)
+	                THEN
+	                    "DB_HMI_IF".PlcToHmi.Act_PalletHeight := "DB_HMI_IF".HmiToPlc.Par_PalletHeight;
+	                    "DB_HMI_IF".PlcToHmi.Act_ShortMax := "DB_HMI_IF".HmiToPlc.Par_ShortMax;
+	                    "DB_HMI_IF".PlcToHmi.Act_TallMax := "DB_HMI_IF".HmiToPlc.Par_TallMax;
+	                    #result := #RES_ACCEPTED;
+	                ELSE
+	                    #result := #RES_REJECTED_VALUE;
+	                END_IF;
+	            END_IF;
+
+	        ELSE
+	            #result := #RES_UNKNOWN;
+	    END_CASE;
+
+	    // Answer: code and result first, request number LAST
+	    "DB_HMI_IF".PlcToHmi.Ack_Code := #code;
+	    "DB_HMI_IF".PlcToHmi.Ack_Result := #result;
+	    "DB_HMI_IF".PlcToHmi.Ack_ReqId := "DB_HMI_IF".HmiToPlc.Cmd_ReqId;
+	END_IF;
+
+	// ---------------- Machine states ----------------
+	CASE #machine_state OF
+	    1:  // RUNNING
+	        IF (#mode = 1) AND (#blk_state <> 0) THEN
+	            #stop_req := TRUE;              // MANUAL: one item per START
+	        END_IF;
+	        IF #batch_reached THEN
+	            #stop_req := TRUE;              // targets reached: take no new item
+	        END_IF;
+	        IF #stop_req THEN
+	            #machine_state := #ST_STOPPING;
+	        END_IF;
+
+	    2:  // STOPPING: wait until the current item is finished
+	        IF #blk_state = 0 THEN
+	            #stop_req := FALSE;
+	            IF #batch_reached THEN
+	                #machine_state := #ST_COMPLETE;
+	            ELSE
+	                #machine_state := #ST_STOPPED;
+	            END_IF;
+	        END_IF;
+	END_CASE;
+
+	#run_enable := (#machine_state = #ST_RUNNING);
+
+	// ---------------- Status to the HMI ----------------
+	"DB_HMI_IF".PlcToHmi.Sts_MachineState := #machine_state;
+	"DB_HMI_IF".PlcToHmi.Sts_Mode := #mode;
+	"DB_HMI_IF".PlcToHmi.Sts_Step := #blk_state;
+	"DB_HMI_IF".PlcToHmi.Sts_FaultActive := (#machine_state = #ST_FAULT);
+	"DB_HMI_IF".PlcToHmi.Sts_BatchDone := (#machine_state = #ST_COMPLETE);
+
+	"DB_HMI_IF".PlcToHmi.Alm_101_BackLimit := (#machine_state = #ST_FAULT) AND ("DB_HMI_IF".PlcToHmi.Sts_FaultCode = 101);
+	"DB_HMI_IF".PlcToHmi.Alm_102_Limit90 := (#machine_state = #ST_FAULT) AND ("DB_HMI_IF".PlcToHmi.Sts_FaultCode = 102);
+	"DB_HMI_IF".PlcToHmi.Alm_103_Limit0 := (#machine_state = #ST_FAULT) AND ("DB_HMI_IF".PlcToHmi.Sts_FaultCode = 103);
+	"DB_HMI_IF".PlcToHmi.Alm_104_Measure := (#machine_state = #ST_FAULT) AND ("DB_HMI_IF".PlcToHmi.Sts_FaultCode = 104);
+	"DB_HMI_IF".PlcToHmi.Alm_107_HmiLink := NOT "DB_HMI_IF".PlcToHmi.Sts_HmiLinkOk;
+	"DB_HMI_IF".PlcToHmi.Alm_BatchDone := (#machine_state = #ST_COMPLETE);
+END_FUNCTION_BLOCK
+
+DATA_BLOCK "Supervisor_DB"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+"FB_Supervisor"
+
+BEGIN
+END_DATA_BLOCK
+
+FUNCTION "Sorting_Main" : Void
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+
+BEGIN
+	// Supervisor first: it reads Block_1's results of the previous scan
+	"Supervisor_DB"(blk_state := "Block_1_DB".state,
+	                blk_fault := "Block_1_DB".fault,
+	                blk_fault_state := "Block_1_DB".fault_state,
+	                item_done := "Block_1_DB".item_done,
+	                done_class := "Block_1_DB".done_class);
+
+	// Sorting sequence
+	"Block_1_DB"(sensor_height := "Height_Sensor",
+	             back_limit := "Back_Limit",
+	             limit_90 := "Limit_90",
+	             limit_0 := "Limit_0",
+	             reset := "Supervisor_DB".blk_reset,
+	             enable := "Supervisor_DB".run_enable,
+	             PALLET_HEIGHT := "DB_HMI_IF".PlcToHmi.Act_PalletHeight,
+	             SHORT_MAX := "DB_HMI_IF".PlcToHmi.Act_ShortMax,
+	             TALL_MAX := "DB_HMI_IF".PlcToHmi.Act_TallMax,
+	             roll_minus => "Roll_Minus",
+	             roll_plus => "Roll_Plus",
+	             turn => "Turn",
+	             Conv0 => "Conv0",
+	             Conv1 => "Conv1",
+	             Conv2 => "Conv2",
+	             Conv3 => "Conv3",
+	             Conv6m => "Conv6m");
+
+	// Measurement values for the HMI
+	"DB_HMI_IF".PlcToHmi.Sts_HeightRaw := "Height_Sensor";
+	"DB_HMI_IF".PlcToHmi.Sts_HeightPeak := "Block_1_DB".height;
+	"DB_HMI_IF".PlcToHmi.Sts_BoxHeight := "Block_1_DB".box_height;
+	"DB_HMI_IF".PlcToHmi.Sts_BoxClass := "Block_1_DB".box_class;
+END_FUNCTION
