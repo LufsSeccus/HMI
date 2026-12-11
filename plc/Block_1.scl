@@ -11,10 +11,14 @@
 // Box height = highest reading - PALLET_HEIGHT.
 // Measured: pallet ~128, small box on pallet ~224, big box on pallet 240 (230+ = big).
 //
-// Routing:  0 reject (empty pallet / out of range) -> straight exit (Belt 2m 1)
-//           1 short                                -> turn 90, top exit
-//           2 tall                                 -> turn 90, bottom exit
-// If short and tall come out of the wrong side exits, invert TALL_ROLL_PLUS.
+// Classes:  0 reject (empty pallet / out of range), 1 short, 2 tall.
+// Each class goes to the exit chosen in the recipe (EXIT_REJECT / EXIT_SHORT / EXIT_TALL):
+//           0 straight (Belt 2m 1), 1 top side (Belt 2m 2, turn 90), 2 bottom side (Belt 2m 3, turn 90)
+// Default: reject straight, short top, tall bottom.
+// If the top and bottom side exits are swapped, invert TOP_ROLL_PLUS.
+//
+// Exit belts only run when an item is sent to them: from the moment the turntable rolls
+// the item out until EXIT_RUN_ON after that (TOF), so the item reaches the remover.
 //
 // Factory I/O mapping in this scene: Turntable 0 Roll (+) -> %Q0.0, Roll (-) -> %Q0.1
 // (roll_minus is the direction that pulls the item onto the turntable).
@@ -23,7 +27,8 @@
 // (file HMI_Interface.scl), which wires enable / reset / thresholds from the
 // supervisor and counts finished items through item_done / done_class.
 //  - enable FALSE: no NEW item is taken in; an item already in the cycle is finished.
-//  - Thresholds are inputs, fed from "DB_HMI_IF".PlcToHmi.Act_* (applied from the HMI).
+//  - Thresholds and exits are inputs, fed from "DB_HMI_IF".PlcToHmi.Act_* (recipe).
+//  - reset: back to state 0 from ANY state (fault reset and emergency stop).
 //
 // Import: PLC_1 > External source files > (delete old entry) > Add new external file >
 //         this file, then right-click it > Generate blocks from source.
@@ -31,17 +36,20 @@
 
 FUNCTION_BLOCK "Block_1"
 { S7_Optimized_Access := 'TRUE' }
-VERSION : 0.8
+VERSION : 0.9
    VAR_INPUT
       sensor_height : DInt;   // Light Array Emitter 0 (Value), %ID30
       back_limit : Bool;      // Turntable 0 (Back Limit), %I0.0
       limit_90 : Bool;        // Turntable 0 (Limit 90), %I0.1
       limit_0 : Bool;         // Turntable 0 (Limit 0), %I0.2
-      reset : Bool;           // Leaves FAULT (99) and returns to state 0
+      reset : Bool;           // Back to state 0 from any state (fault reset / emergency stop)
       enable : Bool;          // TRUE: take in new items (supervisor RUNNING)
       PALLET_HEIGHT : DInt := 128;   // Reading of the pallet alone (Act_PalletHeight)
       SHORT_MAX : DInt := 101;       // 0 < box_height <= SHORT_MAX is short (Act_ShortMax)
       TALL_MAX : DInt := 100000;     // box_height above this is rejected (Act_TallMax)
+      EXIT_TALL : Int := 2;          // exit for tall boxes   (0 straight, 1 top, 2 bottom)
+      EXIT_SHORT : Int := 1;         // exit for short boxes
+      EXIT_REJECT : Int := 0;        // exit for rejected items
    END_VAR
 
    VAR_OUTPUT
@@ -50,8 +58,8 @@ VERSION : 0.8
       turn : Bool;            // Turntable 0 Turn, %Q0.2
       Conv0 : Bool;           // Belt Conveyor (2m) 0 - feed to turntable, %Q0.5
       Conv1 : Bool;           // Belt Conveyor (2m) 1 - straight exit (reject), %Q0.6
-      Conv2 : Bool;           // Belt Conveyor (2m) 2 - side exit, %Q0.7
-      Conv3 : Bool;           // Belt Conveyor (2m) 3 - side exit, %Q1.0
+      Conv2 : Bool;           // Belt Conveyor (2m) 2 - top side exit, %Q0.7
+      Conv3 : Bool;           // Belt Conveyor (2m) 3 - bottom side exit, %Q1.0
       Conv6m : Bool;          // Belt Conveyor (6m) 0 - infeed, %Q1.1
       fault : Bool;           // TRUE in state 99 (machine fault)
       item_done : Bool;       // TRUE for one scan when an item has left the turntable
@@ -65,11 +73,15 @@ VERSION : 0.8
       height : DInt;          // Highest reading while the item passed the beam
       box_height : DInt;      // height - PALLET_HEIGHT (pallet reading removed)
       box_class : Int;        // 0 reject, 1 short, 2 tall
+      box_exit : Int;         // exit of the current item: 0 straight, 1 top, 2 bottom
       fault_state : Int;      // State the machine was in when it went to FAULT (99)
-      TALL_ROLL_PLUS : Bool := FALSE; // FALSE: tall exits with roll_minus (bottom), short with roll_plus (top)
+      TOP_ROLL_PLUS : Bool := TRUE;   // TRUE: top exit with roll_plus, bottom exit with roll_minus
       t_clear {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
       t_exit {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
       t_fault {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+      t_belt1 {InstructionName := 'TOF_TIME'; LibVersion := '1.0'} : TOF_TIME;   // straight exit belt run-on
+      t_belt2 {InstructionName := 'TOF_TIME'; LibVersion := '1.0'} : TOF_TIME;   // top exit belt run-on
+      t_belt3 {InstructionName := 'TOF_TIME'; LibVersion := '1.0'} : TOF_TIME;   // bottom exit belt run-on
    END_VAR
 
    VAR_TEMP
@@ -81,11 +93,17 @@ VERSION : 0.8
       CLEAR_TIME : Time := T#300MS;   // Sensor must read 0 this long = pallet has left the beam
       EXIT_TIME : Time := T#4S;       // How long the turntable rolls an item out
       FAULT_TIME : Time := T#15S;     // Timeout waiting for a sensor
+      EXIT_RUN_ON : Time := T#6S;     // Exit belt keeps running this long after the roll-out
    END_VAR
 
 
 BEGIN
 	#item_done := FALSE;
+	
+	// Reset (fault reset or emergency stop): back to FEED from any state
+	IF #reset THEN
+	    #state := 0;
+	END_IF;
 	
 	// ---------------- Timers (called every scan) ----------------
 	#t_clear(IN := (#state = 1) AND (#sensor_height <= #DETECT_MIN), PT := #CLEAR_TIME);
@@ -121,6 +139,16 @@ BEGIN
 	            ELSE
 	                #box_class := 0;            // out of range: reject
 	            END_IF;
+	            // Exit for this class from the recipe (invalid value -> straight)
+	            CASE #box_class OF
+	                2: #box_exit := #EXIT_TALL;
+	                1: #box_exit := #EXIT_SHORT;
+	                ELSE
+	                    #box_exit := #EXIT_REJECT;
+	            END_CASE;
+	            IF (#box_exit < 0) OR (#box_exit > 2) THEN
+	                #box_exit := 0;
+	            END_IF;
 	            #state := 2;
 	        ELSIF #t_fault.Q THEN
 	            #state := 99;                   // item stuck in the beam
@@ -128,10 +156,10 @@ BEGIN
 
 	    2:  // TRANSFER: feed belt and turntable pull the item to the back limit
 	        IF #back_limit THEN
-	            IF #box_class = 0 THEN
-	                #state := 4;                // reject: straight out
+	            IF #box_exit = 0 THEN
+	                #state := 4;                // straight exit
 	            ELSE
-	                #state := 5;                // short / tall: turn first
+	                #state := 5;                // side exit: turn first
 	            END_IF;
 	        ELSIF #t_fault.Q THEN
 	            #state := 99;
@@ -151,7 +179,7 @@ BEGIN
 	            #state := 99;
 	        END_IF;
 
-	    6:  // EXIT_SIDE: short to the top exit, tall to the bottom exit
+	    6:  // EXIT_SIDE: roll out to the top (box_exit 1) or bottom (box_exit 2) exit
 	        IF #t_exit.Q THEN
 	            #item_done := TRUE;             // item is off the turntable
 	            #done_class := #box_class;
@@ -165,18 +193,16 @@ BEGIN
 	            #state := 99;
 	        END_IF;
 
-	    99: // FAULT: all off until reset
-	        IF #reset THEN
-	            #state := 0;
-	        END_IF;
+	    99: // FAULT: all off until reset (handled at the top)
+	        ;
 
 	    ELSE
 	        #state := 99;
 	END_CASE;
 
 	// ---------------- Outputs (depend only on state) ----------------
-	// Side exit direction: tall uses roll_plus when TALL_ROLL_PLUS, short the other way
-	#side_plus := (#box_class = 2) XOR (NOT #TALL_ROLL_PLUS);
+	// Side exit direction: top exit uses roll_plus when TOP_ROLL_PLUS, bottom the other way
+	#side_plus := (#box_exit = 1) XOR (NOT #TOP_ROLL_PLUS);
 
 	// roll_minus pulls the item onto the turntable and on to the straight exit.
 	#roll_minus := (#state = 1) OR (#state = 2) OR (#state = 4)
@@ -198,10 +224,14 @@ BEGIN
 	// Feed belt to the turntable runs while the item passes the beam and in TRANSFER
 	#Conv0 := (#state = 1) OR (#state = 2);
 
-	// Exit belts run while enabled or while an item is in the cycle, never in FAULT
-	#Conv1 := NOT #fault AND (#enable OR (#state <> 0));
-	#Conv2 := #Conv1;
-	#Conv3 := #Conv1;
+	// Exit belts: only the belt that receives the item, from the roll-out (after the
+	// turn for the side exits) until EXIT_RUN_ON later; never in FAULT
+	#t_belt1(IN := (#state = 4), PT := #EXIT_RUN_ON);
+	#t_belt2(IN := (#state = 6) AND (#box_exit = 1), PT := #EXIT_RUN_ON);
+	#t_belt3(IN := (#state = 6) AND (#box_exit = 2), PT := #EXIT_RUN_ON);
+	#Conv1 := #t_belt1.Q AND NOT #fault;
+	#Conv2 := #t_belt2.Q AND NOT #fault;
+	#Conv3 := #t_belt3.Q AND NOT #fault;
 
 	#prev_state := #state;
 END_FUNCTION_BLOCK

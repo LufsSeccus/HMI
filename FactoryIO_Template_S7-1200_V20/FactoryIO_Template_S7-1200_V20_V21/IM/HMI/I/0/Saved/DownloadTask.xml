@@ -25,6 +25,7 @@
   <FullDownload>general\config_InitialValue.rdf</FullDownload>
   <FullDownload>general\config_LicenseCounter.rdf</FullDownload>
   <FullDownload>general\config_PeripheralAddress.rdf</FullDownload>
+  <FullDownload>general\config_Range.rdf</FullDownload>
   <FullDownload>general\config_SecureConnAttributes.rdf</FullDownload>
   <FullDownload>general\config_Smoothing.rdf</FullDownload>
   <FullDownload>general\dpIdentification.rdf</FullDownload>
@@ -39,11 +40,12 @@
   <FullDownload>general\textLibrary_2_1031.rdf</FullDownload>
   <FullDownload>general\textListLibrary.rdf</FullDownload>
   <FullDownload>screens\screen_278.rdf</FullDownload>
-  <FullDownload>screens\screen_435.rdf</FullDownload>
-  <FullDownload>screens\screen_439.rdf</FullDownload>
-  <FullDownload>screens\screen_442.rdf</FullDownload>
-  <FullDownload>screens\screen_444.rdf</FullDownload>
-  <FullDownload>screens\screen_447.rdf</FullDownload>
+  <FullDownload>screens\screen_562.rdf</FullDownload>
+  <FullDownload>screens\screen_566.rdf</FullDownload>
+  <FullDownload>screens\screen_569.rdf</FullDownload>
+  <FullDownload>screens\screen_571.rdf</FullDownload>
+  <FullDownload>screens\screen_574.rdf</FullDownload>
+  <FullDownload>screens\screen_577.rdf</FullDownload>
   <FullDownload>system\ES2RTID.rdf</FullDownload>
   <FullDownload>system\ProjectCharacteristics.rdf</FullDownload>
 </DownloadTask>
