@@ -2,7 +2,7 @@
 #Don't do changes manually
 
 [DomainFunctions]
-DF1 = "S7PlusCommunication"
+DF1 = "S7PlusCommunicationSim"
 DF2 = "RTS"
 
 [general]
@@ -10,7 +10,7 @@ DF2 = "RTS"
 [opcua]
 allowDuplicateOutputAddresses = 1
 
-[DF_S7PlusCommunication]
+[DF_S7PlusCommunicationSim]
 ManagerNumber = 1
 
 [s7]

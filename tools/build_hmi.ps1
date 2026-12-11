@@ -1,9 +1,13 @@
 ﻿# Builds the WinCC Unified HMI for the Nhom10 sorting station through TIA Openness.
 # Layout and style follow the reference project ("project (1).zip"):
-#  - Frame "Screen Window" 1280x800: 50 px header in 4 boxes (title | mode | user | clock),
-#    alarm line under the header, "Bang dieu huong" + 4 nav buttons on the left,
-#    "Screen window_1" 1120x714 at (160,85)
-#  - Content screens: "Tổng quan", "Khu vực", "Chi tiết", "Chẩn đoán" (1120x714)
+#  - Frame "Screen Window" 1280x800 (fixed on every page):
+#      header 0-50 (title | mode | user | clock),
+#      status bar 50-100 (machine state, step, command answer, counters,
+#                         Start / Stop / Reset, PLC link),
+#      alarm line 100-136, "Bang dieu huong" + 4 nav buttons on the left,
+#      "Screen window_1" 1120x664 at (160,136)
+#  - Content screens (slides, Bang 4.1): 01_Overview, 02_Control, 03_Trends, 04_Alarms,
+#    05_Settings (1120x664), nav buttons TONG QUAN / DIEU KHIEN / DO THI / CANH BAO / CAI DAT
 #  - Grey panels (#C8CDD7, border #7D7D85 3 px) with grey title bars, Arial
 # Phase 2: all PLC data goes through the interface DB "DB_HMI_IF" (HmiToPlc_* / PlcToHmi_* tags);
 # every command uses the ReqId/Ack handshake, the HMI and PLC exchange heartbeats.
@@ -17,7 +21,8 @@ $Enum = 'Siemens.Engineering.HmiUnified.UI.Enum'
 
 $FRAME = 'Screen Window'
 $WIN = 'Screen window_1'
-$PAGES = [ordered]@{ Overview = 'Tổng quan'; Area = 'Khu vực'; Detail = 'Chi tiết'; Diag = 'Chẩn đoán' }
+# Five content screens and nav buttons as in the slides (Bang 4.1)
+$PAGES = [ordered]@{ Overview = '01_Overview'; Control = '02_Control'; Trends = '03_Trends'; Alarms = '04_Alarms'; Settings = '05_Settings' }
 
 # ---------------------------------------------------------------- colours (reference style)
 $C = @{
@@ -194,7 +199,7 @@ function New-ContentScreen($hmi, [string]$name) {
     if ($old) { $old.Delete() }
     $s = $hmi.Screens.Create($name)
     $s.SetAttribute('Width', [uint32]1120)
-    $s.SetAttribute('Height', [uint32]714)
+    $s.SetAttribute('Height', [uint32]664)
     $s.SetAttribute('BackColor', (To-Color $C.Screen))
     return $s
 }
@@ -350,9 +355,11 @@ $JsLinkColor = "return (Tags(`"HMI_PlcHbAge`").Read() < 3 && Tags(`"PlcToHmi_Sts
 
 # HMI heartbeat (+1/s to the PLC) and watchdogs, started when the frame is loaded
 $JsHeartbeat = @'
+// The HMI counter lives in the script (a Read() of a tag nobody displays can return a stale cache value)
+var hbCount = 0;
 HMIRuntime.Timers.SetInterval(function () {
-  var hb = Tags("HmiToPlc_Hb_Hmi");
-  hb.Write((hb.Read() + 1) % 32000);
+  hbCount = (hbCount + 1) % 32000;
+  Tags("HmiToPlc_Hb_Hmi").Write(hbCount);
   var p = Tags("PlcToHmi_Hb_Plc").Read();
   if (p !== Tags("HMI_PlcHbLast").Read()) {
     Tags("HMI_PlcHbLast").Write(p);
@@ -425,17 +432,44 @@ function Build-Frame($hmi) {
     Try-Set $clk 'ShowSeconds' $true
     Try-Set $clk 'BackColor' (To-Color '#808080')
 
-    [void](Add-Item $s 'Controls.HmiAlarmLineControl' 'Alarm line_1' 0 50 1280 36)
+    # Fixed status bar: run/stop state and commands visible on every page
+    [void](Add-Rect $s 'StatusBar_BG' 0 50 1280 50 '#D5D9DE' $C.HeaderBorder 2)
+    $badge = Add-Rect $s 'Sts_Badge' 8 55 280 40 $C.Off $C.PanelBorder 2
+    Add-ScriptDyn $badge 'BackColor' $JsMachineColor @('PlcToHmi_Sts_MachineState')
+    $bt = Add-Label $s 'Sts_BadgeText' 8 55 280 40 '' 20 $true $C.White 'Center'
+    Add-ScriptDyn $bt 'Text' $JsMachineText @('PlcToHmi_Sts_MachineState', 'PlcToHmi_Sts_FaultCode')
+    $st = Add-Label $s 'Sts_Step' 300 52 400 24 '' 15
+    Add-ScriptDyn $st 'Text' $JsStepText @('PlcToHmi_Sts_Step')
+    Add-Feedback $s 'Sts_Feedback' 300 75 400 24 13
+    $cn = Add-Label $s 'Sts_Counts' 705 55 195 40 '' 14
+    Add-ScriptDyn $cn 'Text' 'return "Cao " + Tags("PlcToHmi_Cnt_Tall").Read() + " · Thấp " + Tags("PlcToHmi_Cnt_Short").Read() + " · Loại " + Tags("PlcToHmi_Cnt_Reject").Read();' @('PlcToHmi_Cnt_Tall', 'PlcToHmi_Cnt_Short', 'PlcToHmi_Cnt_Reject')
+    [void](Add-CmdButton $s 'Btn_Bar_Start' 905 55 100 40 'Khởi động' 1 'ms === 0' '' 15)
+    [void](Add-CmdButton $s 'Btn_Bar_Stop' 1010 55 100 40 'Dừng' 2 'ms === 1' '' 15)
+    [void](Add-CmdButton $s 'Btn_Bar_Reset' 1115 55 90 40 'Đặt lại' 3 '(ms === 4 || ms === 3)' '' 15)
+    $ll = New-ScreenItem $s 'Shapes.HmiCircle' 'Sts_LinkLamp'
+    $ll.SetAttribute('CenterX', [int]1225); $ll.SetAttribute('CenterY', [int]75); $ll.SetAttribute('Radius', [uint32]10)
+    $ll.SetAttribute('BorderColor', (To-Color $C.PanelBorder))
+    # Hb_Plc in the trigger list keeps it subscribed, so the heartbeat timer reads fresh values
+    Add-ScriptDyn $ll 'BackColor' $JsLinkColor @('HMI_PlcHbAge', 'PlcToHmi_Sts_HmiLinkOk', 'PlcToHmi_Hb_Plc')
+    [void](Add-Label $s 'Sts_LinkText' 1238 55 40 40 'PLC' 14 $true)
 
-    [void](Add-Rect $s 'Rectangle_1' 0 86 160 62 $C.Screen $C.PanelBorder 3)
-    [void](Add-Label $s 'Text_5' 0 86 160 62 'Bảng điều hướng' 18 $false $C.Text 'Center')
-    $nav = @(@('Btn_Nav_Overview', 192, $PAGES.Overview), @('Btn_Nav_Area', 342, $PAGES.Area),
-             @('Btn_Nav_Detail', 492, $PAGES.Detail), @('Btn_Nav_Diag', 642, $PAGES.Diag))
+    [void](Add-Item $s 'Controls.HmiAlarmLineControl' 'Alarm line_1' 0 100 1280 36)
+
+    [void](Add-Rect $s 'Rectangle_1' 0 136 160 62 $C.Screen $C.PanelBorder 3)
+    [void](Add-Label $s 'Text_5' 0 136 160 62 'Bảng điều hướng' 18 $false $C.Text 'Center')
+    $nav = @(
+        @('Btn_Nav_Overview', 215, 'TỔNG QUAN',  $PAGES.Overview),
+        @('Btn_Nav_Control',  300, 'ĐIỀU KHIỂN', $PAGES.Control),
+        @('Btn_Nav_Trends',   385, 'ĐỒ THỊ',     $PAGES.Trends),
+        @('Btn_Nav_Alarms',   470, 'CẢNH BÁO',   $PAGES.Alarms),
+        @('Btn_Nav_Settings', 555, 'CÀI ĐẶT',    $PAGES.Settings)
+    )
     foreach ($n in $nav) {
-        [void](Add-Button $s $n[0] 0 $n[1] 160 53 $n[2] "HMIRuntime.UI.SysFct.ChangeScreen(`"$($n[2])`", `"$WIN`");")
+        # ChangeScreen into the screen window (must be the last call of the event)
+        [void](Add-Button $s $n[0] 0 $n[1] 160 53 $n[2] "HMIRuntime.UI.SysFct.ChangeScreen(`"$($n[3])`", `"$WIN`");" $true 20)
     }
 
-    $w = Add-Item $s 'Screens.HmiScreenWindow' $WIN 160 85 1120 714
+    $w = Add-Item $s 'Screens.HmiScreenWindow' $WIN 160 136 1120 664
     $w.SetAttribute('Screen', $PAGES.Overview)
     Try-Set $w 'WindowFlags' (Get-EnumValue 'HmiWindowFlag' 'None')
     Try-Set $w 'HorizontalScrollBarVisibility' (Get-EnumValue 'HmiScrollBarVisibility' 'Collapsed')
@@ -444,60 +478,156 @@ function Build-Frame($hmi) {
     Try-Set $w 'InteractivePanning' $false
 }
 
-# ---------------------------------------------------------------- Tổng quan
-function Build-Overview($hmi) {
+# ---------------------------------------------------------------- shared parts
+# Process diagram (top view, flow right -> left). $dy shifts it vertically.
+function Add-ProcessDiagram($s, [int]$dy) {
+    Add-Belt $s 'Straight' 60 (255 + $dy) 180 50 'Conv1'
+    Add-Belt $s 'Top' 275 (80 + $dy) 50 140 'Conv2'
+    Add-Belt $s 'Bottom' 275 (340 + $dy) 50 140 'Conv3'
+    Add-Belt $s 'Feed' 360 (255 + $dy) 170 50 'Conv0'
+    Add-Belt $s 'Infeed' 538 (255 + $dy) 480 50 'Conv6m'
+    [void](Add-Rect $s 'Feeder' 1020 (245 + $dy) 60 70 '#7D8790' $C.PanelBorder 2)
+    [void](Add-Label $s 'Txt_Feeder' 990 (320 + $dy) 120 26 'Máy cấp' 15 $false $C.Text 'Center')
+    $tt = Add-Rect $s 'Turntable' 240 (220 + $dy) 120 120 '#B0BEC5' '#455A64' 3
+    Add-ScriptDyn $tt 'RotationAngle' 'return Tags("Turn").Read() ? 90 : 0;' @('Turn')
+    $ttr = Add-Rect $s 'Turntable_Rollers' 250 (268 + $dy) 100 24 '#78909C' '#78909C'
+    Add-ScriptDyn $ttr 'RotationAngle' 'return Tags("Turn").Read() ? 90 : 0;' @('Turn')
+    $beam = Add-Rect $s 'LightArray' 530 (225 + $dy) 8 110 $C.Off $C.PanelBorder
+    Add-ScriptDyn $beam 'BackColor' "return Tags(`"Height_Sensor`").Read() > 0 ? $(JsColor $C.Beam) : $(JsColor $C.Off);" @('Height_Sensor')
+    [void](Add-Label $s 'Txt_Straight' 60 (310 + $dy) 180 26 'Thẳng – LOẠI' 15 $false $C.Text 'Center')
+    [void](Add-Label $s 'Txt_Top' 335 (95 + $dy) 220 26 'Cửa trên – NGẮN' 15)
+    [void](Add-Label $s 'Txt_Bottom' 335 (445 + $dy) 220 26 'Cửa dưới – CAO' 15)
+    [void](Add-Label $s 'Txt_Feed' 360 (310 + $dy) 170 26 'Băng 2m 0' 15 $false $C.Text 'Center')
+    [void](Add-Label $s 'Txt_Light' 480 (195 + $dy) 110 26 'Mảng quang' 15 $false $C.Text 'Center')
+    [void](Add-Label $s 'Txt_Infeed' 538 (310 + $dy) 480 26 'Băng 6m' 15 $false $C.Text 'Center')
+    [void](Add-Label $s 'Txt_Turntable' 150 (345 + $dy) 110 26 'Bàn xoay' 15)
+
+    # Item marker: position by step, colour by class
+    $box = Add-Rect $s 'Item_Marker' 545 (265 + $dy) 30 30 $C.Reject '#263238' 2
+    $posL = @'
+var s = Tags("PlcToHmi_Sts_Step").Read();
+if (s === 1) return 545;
+if (s === 2 || s === 5 || s === 6) return 285;
+if (s === 4) return 120;
+return 545;
+'@
+    $posT = @"
+var s = Tags("PlcToHmi_Sts_Step").Read(), c = Tags("PlcToHmi_Sts_BoxClass").Read();
+if (s === 6) return (c === 1) ? $(120 + $dy) : $(410 + $dy);
+return $(265 + $dy);
+"@
+    Add-ScriptDyn $box 'Left' $posL @('PlcToHmi_Sts_Step')
+    Add-ScriptDyn $box 'Top' $posT @('PlcToHmi_Sts_Step', 'PlcToHmi_Sts_BoxClass')
+    Add-ScriptDyn $box 'Visible' 'var s = Tags("PlcToHmi_Sts_Step").Read(); return s === 1 || s === 2 || s === 4 || s === 5 || s === 6;' @('PlcToHmi_Sts_Step')
+    Add-ScriptDyn $box 'BackColor' ("if (Tags(`"PlcToHmi_Sts_Step`").Read() === 1) return $(JsColor $C.Warn); " + $JsClassColor) @('PlcToHmi_Sts_BoxClass', 'PlcToHmi_Sts_Step')
+
+    # Measured values (bottom right)
+    [void](Add-Label $s 'Lbl_Live' 620 (350 + $dy) 200 34 'Cảm biến' 17)
+    [void](Add-Output $s 'IO_Live' 830 (350 + $dy) 120 34 'PlcToHmi_Sts_HeightRaw' 17)
+    [void](Add-Label $s 'Lbl_Peak' 620 (386 + $dy) 200 34 'Giá trị đỉnh' 17)
+    [void](Add-Output $s 'IO_Peak' 830 (386 + $dy) 120 34 'PlcToHmi_Sts_HeightPeak' 17)
+    [void](Add-Label $s 'Lbl_BoxH' 620 (422 + $dy) 200 34 'Chiều cao thùng' 17)
+    [void](Add-Output $s 'IO_BoxH' 830 (422 + $dy) 120 34 'PlcToHmi_Sts_BoxHeight' 17)
+    [void](Add-Label $s 'Lbl_Class' 620 (458 + $dy) 120 34 'Phân loại' 17)
+    $cl = Add-Label $s 'Txt_Class' 740 (458 + $dy) 360 34 '' 17 $true
+    Add-ScriptDyn $cl 'Text' $JsClassText @('PlcToHmi_Sts_BoxClass')
+    Add-ScriptDyn $cl 'ForeColor' $JsClassColor @('PlcToHmi_Sts_BoxClass')
+}
+
+# ---------------------------------------------------------------- 01 TỔNG QUAN
+function Build-PageOverview($hmi) {
     Write-Host "$($PAGES.Overview)..."
     $s = New-ContentScreen $hmi $PAGES.Overview
 
-    # Trạng thái hệ thống
-    Add-Panel $s 'Status' 0 0 400 211 'Trạng thái hệ thống' 65
+    Add-Panel $s 'Status' 0 0 400 200 'Trạng thái hệ thống' 60
     $lamp = New-ScreenItem $s 'Shapes.HmiCircle' 'Lamp_Machine'
-    $lamp.SetAttribute('CenterX', [int]40); $lamp.SetAttribute('CenterY', [int]100); $lamp.SetAttribute('Radius', [uint32]18)
+    $lamp.SetAttribute('CenterX', [int]40); $lamp.SetAttribute('CenterY', [int]92); $lamp.SetAttribute('Radius', [uint32]18)
     $lamp.SetAttribute('BorderColor', (To-Color $C.PanelBorder))
     Add-ScriptDyn $lamp 'BackColor' $JsMachineColor @('PlcToHmi_Sts_MachineState')
-    $mt = Add-Label $s 'Txt_Machine' 70 78 320 44 '' 22 $true
+    $mt = Add-Label $s 'Txt_Machine' 70 70 320 44 '' 22 $true
     Add-ScriptDyn $mt 'Text' $JsMachineText @('PlcToHmi_Sts_MachineState', 'PlcToHmi_Sts_FaultCode')
-    $stp = Add-Label $s 'Txt_Step' 20 125 370 36 '' 17
+    $stp = Add-Label $s 'Txt_Step' 20 116 370 36 '' 17
     Add-ScriptDyn $stp 'Text' $JsStepText @('PlcToHmi_Sts_Step')
-    $lk = Add-Label $s 'Txt_Link' 20 165 370 36 '' 15
+    $lk = Add-Label $s 'Txt_Link' 20 154 370 36 '' 15
     Add-ScriptDyn $lk 'Text' $JsLinkText @('HMI_PlcHbAge', 'PlcToHmi_Sts_HmiLinkOk')
     Add-ScriptDyn $lk 'ForeColor' $JsLinkColor @('HMI_PlcHbAge', 'PlcToHmi_Sts_HmiLinkOk')
 
-    # Giá trị hiện tại: counters
-    Add-Panel $s 'Values' 401 0 719 211 'Giá trị hiện tại' 65
-    [void](Add-Label $s 'Lbl_CntTall'   418 78 190 44 'Số thùng cao' 20)
-    [void](Add-Output $s 'IO_CntTall'   610 78 130 44 'PlcToHmi_Cnt_Tall')
-    [void](Add-Label $s 'Lbl_CntShort'  418 136 190 44 'Số thùng thấp' 20)
-    [void](Add-Output $s 'IO_CntShort'  610 136 130 44 'PlcToHmi_Cnt_Short')
-    [void](Add-Label $s 'Lbl_CntReject' 770 78 160 44 'Thùng loại' 20)
-    [void](Add-Output $s 'IO_CntReject' 940 78 160 44 'PlcToHmi_Cnt_Reject')
-    [void](Add-Label $s 'Lbl_CntTotal'  770 136 160 44 'Tổng' 20)
-    [void](Add-Output $s 'IO_CntTotal'  940 136 160 44 'PlcToHmi_Cnt_Total')
+    Add-Panel $s 'Values' 401 0 719 200 'Giá trị hiện tại' 60
+    [void](Add-Label $s 'Lbl_CntTall'   418 72 190 44 'Số thùng cao' 20)
+    [void](Add-Output $s 'IO_CntTall'   610 72 130 44 'PlcToHmi_Cnt_Tall')
+    [void](Add-Label $s 'Lbl_CntShort'  418 130 190 44 'Số thùng thấp' 20)
+    [void](Add-Output $s 'IO_CntShort'  610 130 130 44 'PlcToHmi_Cnt_Short')
+    [void](Add-Label $s 'Lbl_CntReject' 770 72 160 44 'Thùng loại' 20)
+    [void](Add-Output $s 'IO_CntReject' 940 72 160 44 'PlcToHmi_Cnt_Reject')
+    [void](Add-Label $s 'Lbl_CntTotal'  770 130 160 44 'Tổng' 20)
+    [void](Add-Output $s 'IO_CntTotal'  940 130 160 44 'PlcToHmi_Cnt_Total')
 
-    # Chọn chế độ
-    Add-Panel $s 'Mode' 0 211 400 207 'Chọn chế độ' 62
-    [void](Add-CmdButton $s 'Btn_Auto'   30 285 160 44 'Auto' 4 "$CondStopped && md !== 0" 'Tags("HmiToPlc_Par_Mode").Write(0);')
-    [void](Add-CmdButton $s 'Btn_Manual' 30 345 160 44 'Manual' 4 "$CondStopped && md !== 1" 'Tags("HmiToPlc_Par_Mode").Write(1);')
-    $mn = Add-Label $s 'Txt_ModeNow' 205 285 185 44 '' 18 $true
+    Add-Panel $s 'Process' 0 200 1120 464 'Sơ đồ quy trình' 50
+    Add-ProcessDiagram $s 172
+    [void](Add-Note $s 'Note_Legend' 620 255 490 44 'Thùng: vàng = đang đo, xanh dương = ngắn, cam = cao, xám = loại. Băng tải xanh lá = đang chạy.' 13)
+}
+
+# ---------------------------------------------------------------- 02 ĐIỀU KHIỂN
+function Build-PageControl($hmi) {
+    Write-Host "$($PAGES.Control)..."
+    $s = New-ContentScreen $hmi $PAGES.Control
+
+    Add-Panel $s 'Machine' 0 0 560 260 'Điều khiển máy' 60
+    [void](Add-CmdButton $s 'Btn_Start' 30 80 240 60 'Khởi động' 1 'ms === 0' '' 22)
+    [void](Add-CmdButton $s 'Btn_StopCycle' 290 80 240 60 'Dừng chu kỳ' 2 'ms === 1' '' 22)
+    [void](Add-CmdButton $s 'Btn_Reset' 30 160 240 60 'Đặt lại' 3 '(ms === 4 || ms === 3)' '' 22)
+    [void](Add-Note $s 'Note_Machine' 290 155 260 100 'Dừng chu kỳ: thùng đang xử lý chạy xong rồi dừng. Đặt lại: chỉ khi lỗi / hoàn tất mẻ, trạm về DỪNG.' 13)
+
+    Add-Panel $s 'Mode' 560 0 560 260 'Chọn chế độ' 60
+    [void](Add-CmdButton $s 'Btn_Auto' 590 80 200 50 'Auto' 4 "$CondStopped && md !== 0" 'Tags("HmiToPlc_Par_Mode").Write(0);')
+    [void](Add-CmdButton $s 'Btn_Manual' 590 150 200 50 'Manual' 4 "$CondStopped && md !== 1" 'Tags("HmiToPlc_Par_Mode").Write(1);')
+    $mn = Add-Label $s 'Txt_ModeNow' 810 80 290 50 '' 20 $true
     Add-ScriptDyn $mn 'Text' 'return "Đang: " + (Tags("PlcToHmi_Sts_Mode").Read() === 1 ? "Thủ công" : "Tự động");' @('PlcToHmi_Sts_Mode')
-    [void](Add-Note $s 'Note_Mode' 205 333 190 80 'Thủ công: mỗi lần Khởi động chỉ chạy 1 thùng. Đổi chế độ khi máy dừng.' 13)
+    [void](Add-Note $s 'Note_Mode' 810 140 295 110 'Tự động: chạy liên tục. Thủ công: mỗi lần Khởi động chỉ xử lý 1 thùng. Đổi chế độ khi máy dừng.' 13)
 
-    # Mục tiêu
-    Add-Panel $s 'Target' 401 211 719 207 'Mục tiêu (0 = không giới hạn)' 62
-    [void](Add-Label $s 'Hdr_Set' 600 268 140 26 'Nhập' 14 $true $C.Text 'Center')
-    [void](Add-Label $s 'Hdr_Act' 750 268 110 26 'Đang dùng' 14 $true $C.Text 'Center')
-    [void](Add-Label $s 'Lbl_TargetTall'  420 292 175 40 'Số thùng cao' 20)
-    [void](Add-Input $s 'IO_TargetTall'   600 292 140 40 'HmiToPlc_Par_TargetTall')
-    [void](Add-Output $s 'IO_ActTall'     750 292 110 40 'PlcToHmi_Act_TargetTall' 18)
-    [void](Add-Label $s 'Lbl_TargetShort' 420 340 175 40 'Số thùng thấp' 20)
-    [void](Add-Input $s 'IO_TargetShort'  600 340 140 40 'HmiToPlc_Par_TargetShort')
-    [void](Add-Output $s 'IO_ActShort'    750 340 110 40 'PlcToHmi_Act_TargetShort' 18)
-    [void](Add-CmdButton $s 'Btn_Send' 880 292 220 40 'Gửi' 5 $CondStopped)
-    [void](Add-CmdButton $s 'Btn_ResetCnt' 880 340 220 40 'Xóa bộ đếm' 6 $CondStopped)
-    Add-Feedback $s 'Txt_Feedback' 420 384 690 30 14
+    Add-Panel $s 'Target' 0 260 1120 200 'Mục tiêu mẻ (0 = không giới hạn)' 50
+    [void](Add-Label $s 'Hdr_Set' 230 312 140 24 'Nhập' 14 $true $C.Text 'Center')
+    [void](Add-Label $s 'Hdr_Act' 390 312 120 24 'Đang dùng' 14 $true $C.Text 'Center')
+    [void](Add-Label $s 'Hdr_Cnt' 530 312 120 24 'Đã đếm' 14 $true $C.Text 'Center')
+    [void](Add-Label $s 'Lbl_TargetTall' 20 338 200 40 'Số thùng cao' 20)
+    [void](Add-Input $s 'IO_TargetTall' 230 338 140 40 'HmiToPlc_Par_TargetTall')
+    [void](Add-Output $s 'IO_ActTall' 390 338 120 40 'PlcToHmi_Act_TargetTall' 18)
+    [void](Add-Output $s 'IO_CntTall' 530 338 120 40 'PlcToHmi_Cnt_Tall' 18)
+    [void](Add-Label $s 'Lbl_TargetShort' 20 388 200 40 'Số thùng thấp' 20)
+    [void](Add-Input $s 'IO_TargetShort' 230 388 140 40 'HmiToPlc_Par_TargetShort')
+    [void](Add-Output $s 'IO_ActShort' 390 388 120 40 'PlcToHmi_Act_TargetShort' 18)
+    [void](Add-Output $s 'IO_CntShort' 530 388 120 40 'PlcToHmi_Cnt_Short' 18)
+    [void](Add-CmdButton $s 'Btn_Send' 700 338 200 42 'Gửi mục tiêu' 5 $CondStopped '' 18)
+    [void](Add-CmdButton $s 'Btn_ResetCnt' 700 388 200 42 'Xóa bộ đếm' 6 $CondStopped '' 18)
+    Add-Feedback $s 'Txt_Feedback' 20 432 1080 24 13
 
-    # Trend
-    $tc = Add-Item $s 'Controls.HmiTrendControl' 'Trend control_1' 0 418 1120 296
+    Add-Panel $s 'Devices' 0 460 1120 204 'Trạng thái thiết bị' 45
+    $lamps = @(
+        @(15, 525, 'Conv6m', 'Băng 6m'), @(200, 525, 'Conv0', 'Băng 2m 0'), @(385, 525, 'Conv1', 'Băng 2m 1'),
+        @(570, 525, 'Conv2', 'Băng 2m 2'), @(755, 525, 'Conv3', 'Băng 2m 3'), @(940, 525, 'Turn', 'Xoay 90°'),
+        @(15, 580, 'Roll_Minus', 'Roll (−)'), @(200, 580, 'Roll_Plus', 'Roll (+)'), @(385, 580, 'Back_Limit', 'Back Limit'),
+        @(570, 580, 'Limit_0', 'Limit 0°'), @(755, 580, 'Limit_90', 'Limit 90°')
+    )
+    foreach ($l in $lamps) { Add-Lamp $s "Dev_$($l[2])" $l[0] $l[1] $l[2] $l[3] $C.Run $C.Off 150 }
+    Add-Lamp $s 'Dev_Fault' 940 580 'PlcToHmi_Sts_FaultActive' 'Lỗi' $C.Fault $C.Off 150
+}
+
+# ---------------------------------------------------------------- 03 ĐỒ THỊ
+function Build-PageTrends($hmi) {
+    Write-Host "$($PAGES.Trends)..."
+    $s = New-ContentScreen $hmi $PAGES.Trends
+
+    Add-Panel $s 'Trend' 0 0 1120 664 'Đồ thị cảm biến chiều cao' 50
+    [void](Add-Label $s 'Lbl_Live' 20 60 200 36 'Cảm biến (trực tiếp)' 17)
+    [void](Add-Output $s 'IO_Live' 225 60 110 36 'PlcToHmi_Sts_HeightRaw' 17)
+    [void](Add-Label $s 'Lbl_Peak' 360 60 140 36 'Giá trị đỉnh' 17)
+    [void](Add-Output $s 'IO_Peak' 505 60 110 36 'PlcToHmi_Sts_HeightPeak' 17)
+    [void](Add-Label $s 'Lbl_Class' 640 60 110 36 'Phân loại' 17)
+    $cl = Add-Label $s 'Txt_Class' 750 60 355 36 '' 17 $true
+    Add-ScriptDyn $cl 'Text' $JsClassText @('PlcToHmi_Sts_BoxClass')
+    Add-ScriptDyn $cl 'ForeColor' $JsClassColor @('PlcToHmi_Sts_BoxClass')
+
+    $tc = Add-Item $s 'Controls.HmiTrendControl' 'Trend control_1' 10 105 1100 549
     Try-Set $tc 'WindowFlags' (Get-EnumValue 'HmiWindowFlag' 'None')
     try {
         $tr = $tc.TrendAreas[0].Trends[0]
@@ -508,140 +638,10 @@ function Build-Overview($hmi) {
     } catch { Write-Host "   (warn) trend not configured: $($_.Exception.Message)" }
 }
 
-# ---------------------------------------------------------------- Khu vực
-function Build-Area($hmi) {
-    Write-Host "$($PAGES.Area)..."
-    $s = New-ContentScreen $hmi $PAGES.Area
-
-    Add-Panel $s 'Process' 0 0 1120 499 'Sơ đồ quy trình khu vực' 60
-    Add-Belt $s 'Straight' 60 255 180 50 'Conv1'
-    Add-Belt $s 'Top' 275 80 50 140 'Conv2'
-    Add-Belt $s 'Bottom' 275 340 50 140 'Conv3'
-    Add-Belt $s 'Feed' 360 255 170 50 'Conv0'
-    Add-Belt $s 'Infeed' 538 255 480 50 'Conv6m'
-    [void](Add-Rect $s 'Feeder' 1020 245 60 70 '#7D8790' $C.PanelBorder 2)
-    [void](Add-Label $s 'Txt_Feeder' 990 320 120 26 'Máy cấp' 15 $false $C.Text 'Center')
-    $tt = Add-Rect $s 'Turntable' 240 220 120 120 '#B0BEC5' '#455A64' 3
-    Add-ScriptDyn $tt 'RotationAngle' 'return Tags("Turn").Read() ? 90 : 0;' @('Turn')
-    $ttr = Add-Rect $s 'Turntable_Rollers' 250 268 100 24 '#78909C' '#78909C'
-    Add-ScriptDyn $ttr 'RotationAngle' 'return Tags("Turn").Read() ? 90 : 0;' @('Turn')
-    $beam = Add-Rect $s 'LightArray' 530 225 8 110 $C.Off $C.PanelBorder
-    Add-ScriptDyn $beam 'BackColor' "return Tags(`"Height_Sensor`").Read() > 0 ? $(JsColor $C.Beam) : $(JsColor $C.Off);" @('Height_Sensor')
-    [void](Add-Label $s 'Txt_Straight' 60 310 180 26 'Thẳng – LOẠI' 15 $false $C.Text 'Center')
-    [void](Add-Label $s 'Txt_Top' 335 95 220 26 'Cửa trên – NGẮN' 15)
-    [void](Add-Label $s 'Txt_Bottom' 335 445 220 26 'Cửa dưới – CAO' 15)
-    [void](Add-Label $s 'Txt_Feed' 360 310 170 26 'Băng 2m 0' 15 $false $C.Text 'Center')
-    [void](Add-Label $s 'Txt_Light' 480 195 110 26 'Mảng quang' 15 $false $C.Text 'Center')
-    [void](Add-Label $s 'Txt_Infeed' 538 310 480 26 'Băng 6m' 15 $false $C.Text 'Center')
-    [void](Add-Label $s 'Txt_Turntable' 150 345 110 26 'Bàn xoay' 15)
-
-    $box = Add-Rect $s 'Item_Marker' 545 265 30 30 $C.Reject '#263238' 2
-    $posL = @'
-var s = Tags("PlcToHmi_Sts_Step").Read();
-if (s === 1) return 545;
-if (s === 2 || s === 5 || s === 6) return 285;
-if (s === 4) return 120;
-return 545;
-'@
-    $posT = @'
-var s = Tags("PlcToHmi_Sts_Step").Read(), c = Tags("PlcToHmi_Sts_BoxClass").Read();
-if (s === 6) return (c === 1) ? 120 : 410;
-return 265;
-'@
-    Add-ScriptDyn $box 'Left' $posL @('PlcToHmi_Sts_Step')
-    Add-ScriptDyn $box 'Top' $posT @('PlcToHmi_Sts_Step', 'PlcToHmi_Sts_BoxClass')
-    Add-ScriptDyn $box 'Visible' 'var s = Tags("PlcToHmi_Sts_Step").Read(); return s === 1 || s === 2 || s === 4 || s === 5 || s === 6;' @('PlcToHmi_Sts_Step')
-    Add-ScriptDyn $box 'BackColor' ("if (Tags(`"PlcToHmi_Sts_Step`").Read() === 1) return $(JsColor $C.Warn); " + $JsClassColor) @('PlcToHmi_Sts_BoxClass', 'PlcToHmi_Sts_Step')
-    [void](Add-Note $s 'Note_Legend' 620 66 490 50 'Thùng: vàng = đang đo, xanh dương = ngắn, cam = cao, xám = loại. Băng tải xanh lá = đang chạy.' 13)
-
-    # Measurement values (bottom right of the process panel)
-    [void](Add-Label $s 'Lbl_Live' 620 350 200 34 'Cảm biến' 17)
-    [void](Add-Output $s 'IO_Live' 830 350 120 34 'PlcToHmi_Sts_HeightRaw' 17)
-    [void](Add-Label $s 'Lbl_Peak' 620 386 200 34 'Giá trị đỉnh' 17)
-    [void](Add-Output $s 'IO_Peak' 830 386 120 34 'PlcToHmi_Sts_HeightPeak' 17)
-    [void](Add-Label $s 'Lbl_BoxH' 620 422 200 34 'Chiều cao thùng' 17)
-    [void](Add-Output $s 'IO_BoxH' 830 422 120 34 'PlcToHmi_Sts_BoxHeight' 17)
-    [void](Add-Label $s 'Lbl_Class' 620 458 120 34 'Phân loại' 17)
-    $cl = Add-Label $s 'Txt_Class' 740 458 360 34 '' 17 $true
-    Add-ScriptDyn $cl 'Text' $JsClassText @('PlcToHmi_Sts_BoxClass')
-    Add-ScriptDyn $cl 'ForeColor' $JsClassColor @('PlcToHmi_Sts_BoxClass')
-
-    # Trạng thái thiết bị
-    Add-Panel $s 'Devices' 0 499 664 215 'Trạng thái thiết bị' 57
-    $lamps = @(
-        @(15, 575, 'Conv6m', 'Băng 6m'), @(15, 615, 'Conv0', 'Băng 2m 0'), @(15, 655, 'Conv1', 'Băng 2m 1'),
-        @(181, 575, 'Conv2', 'Băng 2m 2'), @(181, 615, 'Conv3', 'Băng 2m 3'), @(181, 655, 'Turn', 'Xoay 90°'),
-        @(347, 575, 'Roll_Minus', 'Roll (−)'), @(347, 615, 'Roll_Plus', 'Roll (+)'), @(347, 655, 'Back_Limit', 'Back Limit'),
-        @(513, 575, 'Limit_0', 'Limit 0°'), @(513, 615, 'Limit_90', 'Limit 90°')
-    )
-    foreach ($l in $lamps) { Add-Lamp $s "Dev_$($l[2])" $l[0] $l[1] $l[2] $l[3] }
-    Add-Lamp $s 'Dev_Fault' 513 655 'PlcToHmi_Sts_FaultActive' 'Lỗi' $C.Fault $C.Off
-
-    # Điều khiển nhóm
-    Add-Panel $s 'Group' 664 499 456 215 'Điều khiển nhóm' 57
-    [void](Add-CmdButton $s 'Btn_Start' 684 570 200 44 'Khởi động' 1 'ms === 0')
-    [void](Add-CmdButton $s 'Btn_StopCycle' 684 625 200 44 'Dừng chu kỳ' 2 'ms === 1')
-    [void](Add-CmdButton $s 'Btn_Reset' 900 570 200 44 'Đặt lại' 3 '(ms === 4 || ms === 3)')
-    Add-Feedback $s 'Txt_Feedback' 684 676 430 32 13
-}
-
-# ---------------------------------------------------------------- Chi tiết
-function Build-Detail($hmi) {
-    Write-Host "$($PAGES.Detail)..."
-    $s = New-ContentScreen $hmi $PAGES.Detail
-
-    Add-Panel $s 'List' 0 0 700 714 'Danh sách thiết bị' 56
-    [void](Add-Label $s 'Hdr_Name' 20 64 330 36 'Thiết bị' 18 $true)
-    [void](Add-Label $s 'Hdr_Addr' 380 64 140 36 'Địa chỉ' 18 $true)
-    [void](Add-Label $s 'Hdr_State' 540 64 140 36 'Trạng thái' 18 $true)
-    $rows = @(
-        @('Height_Sensor', 'Cảm biến chiều cao (Light Array)', '%ID30'),
-        @('Back_Limit', 'Bàn xoay – Back Limit', '%I0.0'), @('Limit_90', 'Bàn xoay – Limit 90°', '%I0.1'),
-        @('Limit_0', 'Bàn xoay – Limit 0°', '%I0.2'), @('Roll_Minus', 'Bàn xoay – Roll (−)', '%Q0.0'),
-        @('Roll_Plus', 'Bàn xoay – Roll (+)', '%Q0.1'), @('Turn', 'Bàn xoay – Xoay', '%Q0.2'),
-        @('Conv0', 'Băng 2m 0 – cấp bàn xoay', '%Q0.5'), @('Conv1', 'Băng 2m 1 – thẳng (loại)', '%Q0.6'),
-        @('Conv2', 'Băng 2m 2 – cửa trên', '%Q0.7'), @('Conv3', 'Băng 2m 3 – cửa dưới', '%Q1.0'),
-        @('Conv6m', 'Băng 6m – từ máy cấp', '%Q1.1'), @('PlcToHmi_Sts_FaultActive', 'Lỗi trạm', 'DB_HMI_IF')
-    )
-    $y = 108; $i = 0
-    foreach ($r in $rows) {
-        [void](Add-Label $s "Row_Name_$i" 20 $y 350 36 $r[1] 17)
-        [void](Add-Label $s "Row_Addr_$i" 380 $y 150 36 $r[2] 17)
-        if ($r[0] -eq 'Height_Sensor') {
-            [void](Add-Output $s "Row_Val_$i" 540 ($y + 2) 120 32 $r[0] 17)
-        } else {
-            $on = if ($r[0] -like '*Fault*') { $C.Fault } else { $C.Run }
-            $circ = New-ScreenItem $s 'Shapes.HmiCircle' "Row_Lamp_$i"
-            $circ.SetAttribute('CenterX', [int]560); $circ.SetAttribute('CenterY', [int]($y + 18)); $circ.SetAttribute('Radius', [uint32]12)
-            $circ.SetAttribute('BackColor', (To-Color $C.Off)); $circ.SetAttribute('BorderColor', (To-Color $C.PanelBorder))
-            Add-ScriptDyn $circ 'BackColor' "return Tags(`"$($r[0])`").Read() ? $(JsColor $on) : $(JsColor $C.Off);" @($r[0])
-            $tx = Add-Label $s "Row_Txt_$i" 585 $y 100 36 '' 16
-            Add-ScriptDyn $tx 'Text' "return Tags(`"$($r[0])`").Read() ? `"ON`" : `"OFF`";" @($r[0])
-        }
-        $y += 46; $i++
-    }
-
-    Add-Panel $s 'Params' 700 0 420 714 'Thông số phân loại' 56
-    [void](Add-Label $s 'Hdr_ParSet' 885 62 100 26 'Nhập' 14 $true $C.Text 'Center')
-    [void](Add-Label $s 'Hdr_ParAct' 995 62 105 26 'Đang dùng' 14 $true $C.Text 'Center')
-    [void](Add-Label $s 'Lbl_Pallet' 715 92 165 40 'PALLET_HEIGHT' 16)
-    [void](Add-Input $s 'IO_SetPallet' 885 92 100 40 'HmiToPlc_Par_PalletHeight' 17)
-    [void](Add-Output $s 'IO_ActPallet' 995 92 105 40 'PlcToHmi_Act_PalletHeight' 17)
-    [void](Add-Label $s 'Lbl_Short' 715 142 165 40 'SHORT_MAX' 16)
-    [void](Add-Input $s 'IO_SetShort' 885 142 100 40 'HmiToPlc_Par_ShortMax' 17)
-    [void](Add-Output $s 'IO_ActShort' 995 142 105 40 'PlcToHmi_Act_ShortMax' 17)
-    [void](Add-Label $s 'Lbl_Tall' 715 192 165 40 'TALL_MAX' 16)
-    [void](Add-Input $s 'IO_SetTall' 885 192 100 40 'HmiToPlc_Par_TallMax' 17)
-    [void](Add-Output $s 'IO_ActTall' 995 192 105 40 'PlcToHmi_Act_TallMax' 17)
-    [void](Add-CmdButton $s 'Btn_ApplyParams' 715 250 385 44 'Gửi thông số' 7 $CondStopped)
-    Add-Feedback $s 'Txt_Feedback' 715 300 390 60 14
-    [void](Add-Note $s 'Note_Params' 715 370 390 330 'Chiều cao thùng = giá trị đỉnh − PALLET_HEIGHT. ≤ 0: loại (đi thẳng). ≤ SHORT_MAX: ngắn (cửa trên). ≤ TALL_MAX: cao (cửa dưới). Lớn hơn: loại. Đo thực tế: pallet ≈ 128, thùng nhỏ ≈ 224, thùng lớn = 240. Chỉ sửa được khi máy dừng; PLC kiểm tra giá trị và trả kết quả.' 14)
-}
-
-# ---------------------------------------------------------------- Chẩn đoán
-function Build-Diag($hmi) {
-    Write-Host "$($PAGES.Diag)..."
-    $s = New-ContentScreen $hmi $PAGES.Diag
+# ---------------------------------------------------------------- 04 CẢNH BÁO
+function Build-PageAlarms($hmi) {
+    Write-Host "$($PAGES.Alarms)..."
+    $s = New-ContentScreen $hmi $PAGES.Alarms
 
     Add-Panel $s 'Fault' 0 0 1120 357 'Tình trạng lỗi' 57
     $circ = New-ScreenItem $s 'Shapes.HmiCircle' 'Lamp_Fault'
@@ -663,26 +663,79 @@ function Build-Diag($hmi) {
     Add-Feedback $s 'Txt_Feedback' 240 241 860 34 15
     [void](Add-Note $s 'Note_Reset' 25 290 1080 60 'Xử lý nguyên nhân và xóa vật kẹt trước, rồi bấm Đặt lại. Sau khi đặt lại trạm ở trạng thái DỪNG; bấm Khởi động để chạy tiếp.' 15)
 
-    $ac = Add-Item $s 'Controls.HmiAlarmControl' 'Alarm control_1' 0 357 1120 357
+    $ac = Add-Item $s 'Controls.HmiAlarmControl' 'Alarm control_1' 0 357 1120 307
     Try-Set $ac 'WindowFlags' (Get-EnumValue 'HmiWindowFlag' 'None')
+}
+
+# ---------------------------------------------------------------- 05 CÀI ĐẶT
+function Build-PageSettings($hmi) {
+    Write-Host "$($PAGES.Settings)..."
+    $s = New-ContentScreen $hmi $PAGES.Settings
+
+    Add-Panel $s 'Params' 0 0 420 664 'Thông số phân loại' 56
+    [void](Add-Label $s 'Hdr_ParSet' 185 62 100 26 'Nhập' 14 $true $C.Text 'Center')
+    [void](Add-Label $s 'Hdr_ParAct' 295 62 105 26 'Đang dùng' 14 $true $C.Text 'Center')
+    [void](Add-Label $s 'Lbl_Pallet' 15 92 165 40 'PALLET_HEIGHT' 16)
+    [void](Add-Input $s 'IO_SetPallet' 185 92 100 40 'HmiToPlc_Par_PalletHeight' 17)
+    [void](Add-Output $s 'IO_ActPallet' 295 92 105 40 'PlcToHmi_Act_PalletHeight' 17)
+    [void](Add-Label $s 'Lbl_Short' 15 142 165 40 'SHORT_MAX' 16)
+    [void](Add-Input $s 'IO_SetShort' 185 142 100 40 'HmiToPlc_Par_ShortMax' 17)
+    [void](Add-Output $s 'IO_ActShort' 295 142 105 40 'PlcToHmi_Act_ShortMax' 17)
+    [void](Add-Label $s 'Lbl_Tall' 15 192 165 40 'TALL_MAX' 16)
+    [void](Add-Input $s 'IO_SetTall' 185 192 100 40 'HmiToPlc_Par_TallMax' 17)
+    [void](Add-Output $s 'IO_ActTall' 295 192 105 40 'PlcToHmi_Act_TallMax' 17)
+    [void](Add-CmdButton $s 'Btn_ApplyParams' 15 250 385 44 'Gửi thông số' 7 $CondStopped)
+    Add-Feedback $s 'Txt_Feedback' 15 300 390 30 13
+    [void](Add-Note $s 'Note_Params' 15 340 390 315 'Chiều cao thùng = giá trị đỉnh − PALLET_HEIGHT. ≤ 0: loại (đi thẳng). ≤ SHORT_MAX: ngắn (cửa trên). ≤ TALL_MAX: cao (cửa dưới). Lớn hơn: loại. Đo thực tế: pallet ≈ 128, thùng nhỏ ≈ 224, thùng lớn = 240. Chỉ sửa được khi máy dừng; PLC kiểm tra giá trị và trả kết quả.' 14)
+
+    Add-Panel $s 'List' 420 0 700 664 'Danh sách I/O' 56
+    [void](Add-Label $s 'Hdr_Name' 440 64 330 36 'Thiết bị' 18 $true)
+    [void](Add-Label $s 'Hdr_Addr' 800 64 140 36 'Địa chỉ' 18 $true)
+    [void](Add-Label $s 'Hdr_State' 960 64 140 36 'Trạng thái' 18 $true)
+    $rows = @(
+        @('Height_Sensor', 'Cảm biến chiều cao (Light Array)', '%ID30'),
+        @('Back_Limit', 'Bàn xoay – Back Limit', '%I0.0'), @('Limit_90', 'Bàn xoay – Limit 90°', '%I0.1'),
+        @('Limit_0', 'Bàn xoay – Limit 0°', '%I0.2'), @('Roll_Minus', 'Bàn xoay – Roll (−)', '%Q0.0'),
+        @('Roll_Plus', 'Bàn xoay – Roll (+)', '%Q0.1'), @('Turn', 'Bàn xoay – Xoay', '%Q0.2'),
+        @('Conv0', 'Băng 2m 0 – cấp bàn xoay', '%Q0.5'), @('Conv1', 'Băng 2m 1 – thẳng (loại)', '%Q0.6'),
+        @('Conv2', 'Băng 2m 2 – cửa trên', '%Q0.7'), @('Conv3', 'Băng 2m 3 – cửa dưới', '%Q1.0'),
+        @('Conv6m', 'Băng 6m – từ máy cấp', '%Q1.1'), @('PlcToHmi_Sts_FaultActive', 'Lỗi trạm', 'DB_HMI_IF')
+    )
+    $y = 108; $i = 0
+    foreach ($r in $rows) {
+        [void](Add-Label $s "Row_Name_$i" 440 $y 350 36 $r[1] 17)
+        [void](Add-Label $s "Row_Addr_$i" 800 $y 150 36 $r[2] 17)
+        if ($r[0] -eq 'Height_Sensor') {
+            [void](Add-Output $s "Row_Val_$i" 960 ($y + 2) 120 32 $r[0] 17)
+        } else {
+            $on = if ($r[0] -like '*Fault*') { $C.Fault } else { $C.Run }
+            $circ = New-ScreenItem $s 'Shapes.HmiCircle' "Row_Lamp_$i"
+            $circ.SetAttribute('CenterX', [int]980); $circ.SetAttribute('CenterY', [int]($y + 18)); $circ.SetAttribute('Radius', [uint32]12)
+            $circ.SetAttribute('BackColor', (To-Color $C.Off)); $circ.SetAttribute('BorderColor', (To-Color $C.PanelBorder))
+            Add-ScriptDyn $circ 'BackColor' "return Tags(`"$($r[0])`").Read() ? $(JsColor $on) : $(JsColor $C.Off);" @($r[0])
+            $tx = Add-Label $s "Row_Txt_$i" 1005 $y 100 36 '' 16
+            Add-ScriptDyn $tx 'Text' "return Tags(`"$($r[0])`").Read() ? `"ON`" : `"OFF`";" @($r[0])
+        }
+        $y += 42; $i++
+    }
 }
 
 # ---------------------------------------------------------------- main
 $tia = Connect-Tia
 try {
     $hmi = (Get-HmiSoftware $tia.Projects[0]).Software
-    foreach ($old in '01_Overview', '02_Control', '03_Trends', '04_Alarms', '05_Settings') {
-        $o = $hmi.Screens.Find($old); if ($o) { $o.Delete(); Write-Host "   removed old screen $old" }
+    # Remove pages of earlier layouts, then this layout's pages (rebuilt below)
+    foreach ($old in @('Tổng quan', 'Khu vực', 'Chi tiết', 'Chẩn đoán') + @($PAGES.Values)) {
+        $o = $hmi.Screens.Find($old); if ($o) { $o.Delete() }
     }
-    # Delete content screens first so obsolete tags are no longer referenced
-    foreach ($p in $PAGES.Values) { $o = $hmi.Screens.Find($p); if ($o) { $o.Delete() } }
     $f = $hmi.Screens.Find($FRAME); if ($f) { while ($f.ScreenItems.Count -gt 0) { $f.ScreenItems[0].Delete() } }
     Build-Tags $hmi
     Build-Alarms $hmi
-    Build-Overview $hmi
-    Build-Area $hmi
-    Build-Detail $hmi
-    Build-Diag $hmi
+    Build-PageOverview $hmi
+    Build-PageControl $hmi
+    Build-PageTrends $hmi
+    Build-PageAlarms $hmi
+    Build-PageSettings $hmi
     Build-Frame $hmi
     Write-Host 'DONE. Save the project in TIA (Ctrl+S), then compile the HMI.'
 }

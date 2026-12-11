@@ -124,6 +124,7 @@ VERSION : 0.1
       stop_req : Bool;          // finish the current item, then stop
       hb_hmi_last : Int;
       t_hb {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
+      hb_pulse : Bool;          // latched t_hb.Q (one scan TRUE every second)
       t_link {InstructionName := 'TON_TIME'; LibVersion := '1.0'} : TON_TIME;
    END_VAR
 
@@ -163,8 +164,11 @@ BEGIN
 
 	// ---------------- Heartbeats ----------------
 	// PLC heartbeat: +1 every second (HMI watches it)
-	#t_hb(IN := NOT #t_hb.Q, PT := T#1S);
-	IF #t_hb.Q THEN
+	// t_hb.Q is copied to hb_pulse once per scan: on S7-1200 every read of .Q updates
+	// the timer, so IN := NOT #t_hb.Q would reset it before the IF ever saw it TRUE.
+	#t_hb(IN := NOT #hb_pulse, PT := T#1S);
+	#hb_pulse := #t_hb.Q;
+	IF #hb_pulse THEN
 	    IF "DB_HMI_IF".PlcToHmi.Hb_Plc >= 32000 THEN
 	        "DB_HMI_IF".PlcToHmi.Hb_Plc := 0;
 	    ELSE

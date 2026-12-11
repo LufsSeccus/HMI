@@ -115,15 +115,25 @@ Emergency stop and guards must be hard-wired.
 
 ## HMI (WinCC Unified, MTP1000, 1280×800)
 
-Frame `Screen Window`: header (title, mode, user, clock), alarm line, navigation, and
-`Screen window_1` (1120×714) showing the pages:
+Frame `Screen Window` stays fixed while the pages change:
 
-| Page | Contents |
-|---|---|
-| Tổng quan | machine state, step, link status; counters; Auto/Manual; batch targets + send / reset counters; height trend |
-| Khu vực | animated process diagram, measured values, device lamps, Start / Stop cycle / Reset |
-| Chi tiết | I/O list with addresses and states; classification parameters (request / in use) |
-| Chẩn đoán | fault text, how to fix, fault code, link status, Reset, alarm view |
+| Area | y (px) | Contents |
+|---|---|---|
+| Header | 0–50 | title, mode (Tự động / Thủ công), user, clock |
+| Status bar | 50–100 | machine state badge (ĐANG CHẠY / DỪNG / DỪNG SAU VẬT NÀY / HOÀN TẤT MẺ / LỖI 10x), current step, PLC answer to the last command, counters, **Khởi động / Dừng / Đặt lại**, PLC link lamp |
+| Alarm line | 100–136 | newest active alarm |
+| Navigation | left, 160 px | TỔNG QUAN, ĐIỀU KHIỂN, ĐỒ THỊ, CẢNH BÁO, CÀI ĐẶT (ChangeScreen into `Screen window_1`) |
+| `Screen window_1` | 160,136 · 1120×664 | the selected page |
+
+Pages (the five content screens of the course slides, 1120×664):
+
+| Screen | Nav button | Contents |
+|---|---|---|
+| `01_Overview` | TỔNG QUAN | machine state, step, link status; counters; animated process diagram with measured values |
+| `02_Control` | ĐIỀU KHIỂN | Start / Stop cycle / Reset; Auto / Manual; batch targets (request / in use / counted), send targets, reset counters; device lamps |
+| `03_Trends` | ĐỒ THỊ | live and peak values, class; full-size height trend |
+| `04_Alarms` | CẢNH BÁO | fault text, how to fix, fault code, link status, Reset; alarm view |
+| `05_Settings` | CÀI ĐẶT | classification parameters (request / in use) with send; I/O list with addresses and states |
 
 ## Setup
 
@@ -168,3 +178,5 @@ Use a watch table on `DB_HMI_IF`: write `HmiToPlc.Cmd_Code`, then increment
 | Everything goes straight | Check `PALLET_HEIGHT` / `SHORT_MAX` against the measured peaks |
 | HMI "Start simulation" greyed out | WinCC Unified Runtime V21 is not installed (only the engineering part) |
 | Openness "Security error / timed out" | Accept the access prompt in TIA within the timeout |
+| HMI SystemAlarm "Arbeitsspeicher …" | The PC is low on RAM (TIA + PLCSIM + runtime + Factory I/O need a lot); close other programs |
+| PLC lamp red / 107 although PLCSIM is in RUN | Monitor `DB_HMI_IF`: `Hb_Plc` and `Hb_Hmi` must both count every second; if one is stuck, download the latest PLC program / recompile the HMI |
