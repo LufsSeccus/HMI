@@ -15,6 +15,7 @@ Built with TIA Portal V21, S7-PLCSIM V21 (CPU 1214C DC/DC/DC), WinCC Unified V21
 |---|---|
 | `plc/Block_1.scl` | Sorting sequence (state machine) |
 | `plc/HMI_Interface.scl` | Phase 2: interface DB `DB_HMI_IF`, `FB_Supervisor`, `Supervisor_DB`, FC `Sorting_Main` |
+| `docs/HMI_Report.md` | Report: how the HMI pages work, and a step-by-step guide to build the project |
 | `tools/build_hmi.ps1` | Generates the HMI tags, alarms and screens in the open TIA project (TIA Openness) |
 | `tools/openness_common.ps1` | Shared Openness helpers |
 | `tools/probe*.ps1`, `tools/dump_reference.ps1` | Read-only helpers used to explore the Openness API / a reference project |
